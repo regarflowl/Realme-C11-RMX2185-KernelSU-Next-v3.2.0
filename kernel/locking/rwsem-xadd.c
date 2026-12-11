@@ -87,7 +87,7 @@ void __init_rwsem(struct rw_semaphore *sem, const char *name,
 	sem->owner = NULL;
 	osq_lock_init(&sem->osq);
 #endif
-
+	sem->abi_reserved = 0;
 }
 
 EXPORT_SYMBOL(__init_rwsem);

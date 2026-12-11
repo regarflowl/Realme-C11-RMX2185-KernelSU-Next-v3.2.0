@@ -64,7 +64,7 @@ struct mutex {
 #ifdef CONFIG_DEBUG_LOCK_ALLOC
 	struct lockdep_map	dep_map;
 #endif
-
+	unsigned long		abi_reserved;
 };
 
 /*
