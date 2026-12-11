@@ -1,0 +1,241 @@
+diff --git a/kernel/Kbuild b/kernel/Kbuild
+index d6f8d8b1..1367af58 100644
+--- a/kernel/Kbuild
++++ b/kernel/Kbuild
+@@ -186,11 +186,12 @@ $(shell sed -i '/^extern void __init mnt_init/a int path_umount(struct path *pat
+ $(info -- KSU_NEXT: adding 'int path_umount(struct path *path, int flags);' to $(srctree)/fs/internal.h)
+ endif
+ 
+-ifneq ($(shell grep -q "atomic_t filter_count;" $(srctree)/include/linux/seccomp.h; echo $$?),0)
+-$(info -- KSU_NEXT: patching struct seccomp for filter_count)
+-$(shell sed -i '/int mode;/a\	atomic_t filter_count;' $(srctree)/include/linux/seccomp.h)
+-$(shell sed -i '/#include <linux\/thread_info.h>/a\#include <linux/atomic.h>' $(srctree)/include/linux/seccomp.h)
+-endif
++# Disabled on Linux 4.9 (uses put_seccomp_filter, preserves stock task_struct/module_layout ABI)
++# ifneq ($(shell grep -q "atomic_t filter_count;" $(srctree)/include/linux/seccomp.h; echo $$?),0)
++# $(info -- KSU_NEXT: patching struct seccomp for filter_count)
++# $(shell sed -i '/int mode;/a\	atomic_t filter_count;' $(srctree)/include/linux/seccomp.h)
++# $(shell sed -i '/#include <linux\/thread_info.h>/a\#include <linux/atomic.h>' $(srctree)/include/linux/seccomp.h)
++# endif
+ 
+ # security/selinux backports
+ ifneq ($(shell grep -q "selinux_inode(inode)" $(srctree)/security/selinux/hooks.c; echo $$?),0)
+diff --git a/kernel/compat/kernel_compat.c b/kernel/compat/kernel_compat.c
+index 6deb054f..c0bfc436 100644
+--- a/kernel/compat/kernel_compat.c
++++ b/kernel/compat/kernel_compat.c
+@@ -10,8 +10,30 @@
+ #include "klog.h" // IWYU pragma: keep
+ #include "kernel_compat.h"
+ 
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0) ||                           \
++	defined(CONFIG_IS_HW_HISI) || defined(CONFIG_KSU_ALLOWLIST_WORKAROUND)
++extern int install_session_keyring_to_cred(struct cred *cred,
++					   struct key *keyring);
++#endif
++
+ struct file *ksu_filp_open_compat(const char *filename, int flags, umode_t mode)
+ {
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 10, 0) ||                           \
++	defined(CONFIG_IS_HW_HISI) || defined(CONFIG_KSU_ALLOWLIST_WORKAROUND)
++	if (init_session_keyring != NULL && !current_cred()->session_keyring) {
++		struct cred *new = prepare_creds();
++		if (new) {
++			if (install_session_keyring_to_cred(new, init_session_keyring) == 0) {
++				const struct cred *saved = override_creds(new);
++				struct file *fp = filp_open(filename, flags, mode);
++				revert_creds(saved);
++				put_cred(new);
++				return fp;
++			}
++			abort_creds(new);
++		}
++	}
++#endif
+ 	return filp_open(filename, flags, mode);
+ }
+ 
+diff --git a/kernel/compat/kernel_compat.h b/kernel/compat/kernel_compat.h
+index 2c3f3b1d..9053194e 100644
+--- a/kernel/compat/kernel_compat.h
++++ b/kernel/compat/kernel_compat.h
+@@ -74,7 +74,7 @@ static inline void *ksu_kvmalloc(size_t size, gfp_t flags)
+ 	return buf;
+ }
+ 
+-static inline void ksu_kvfree(void *buf)
++static inline void ksu_kvfree(const void *buf)
+ {
+ 	if (is_vmalloc_addr(buf))
+ 		vfree(buf);
+diff --git a/kernel/policy/allowlist.c b/kernel/policy/allowlist.c
+index 8f44d800..1c86fb3a 100644
+--- a/kernel/policy/allowlist.c
++++ b/kernel/policy/allowlist.c
+@@ -498,6 +498,13 @@ void ksu_persistent_allow_list(void)
+     schedule_work(&ksu_save_allow_list_work);
+ }
+ 
++static bool allowlist_loaded = false;
++
++bool ksu_is_allow_list_loaded(void)
++{
++	return allowlist_loaded;
++}
++
+ void ksu_load_allow_list()
+ {
+ #ifdef CONFIG_KSU_DISABLE_POLICY
+@@ -507,34 +514,42 @@ void ksu_load_allow_list()
+ 	loff_t off = 0;
+ 	ssize_t ret = 0;
+ 	struct file *fp = NULL;
+-	u32 magic;
+-	u32 version;
++	const struct cred *saved = NULL;
++	u32 magic = 0;
++	u32 version = 0;
++	int count = 0;
+ 
+ #ifdef CONFIG_KSU_DEBUG
+ 	// always allow adb shell by default
+ 	ksu_grant_root_to_shell();
+ #endif
+ 
++	if (ksu_cred)
++		saved = override_creds(ksu_cred);
++
+ 	// load allowlist now!
+ 	fp = ksu_filp_open_compat(KERNEL_SU_ALLOWLIST, O_RDONLY, 0);
+ 	if (IS_ERR(fp)) {
+-		pr_err("load_allow_list open file failed: %ld\n", PTR_ERR(fp));
++		pr_err("load_allow_list open %s failed: %ld (ksu_cred=%d)\n",
++		       KERNEL_SU_ALLOWLIST, PTR_ERR(fp), ksu_cred != NULL);
++		if (saved)
++			revert_creds(saved);
+ 		return;
+ 	}
+ 
+ 	// verify magic
+ 	if (ksu_kernel_read_compat(fp, &magic, sizeof(magic), &off) != sizeof(magic) ||
+ 	    magic != FILE_MAGIC) {
+-		pr_err("allowlist file invalid: %d!\n", magic);
++		pr_err("allowlist file invalid: 0x%x!\n", magic);
+ 		goto exit;
+ 	}
+ 
+ 	if (ksu_kernel_read_compat(fp, &version, sizeof(version), &off) != sizeof(version)) {
+-		pr_err("allowlist read version: %d failed\n", version);
++		pr_err("allowlist read version: %u failed\n", version);
+ 		goto exit;
+ 	}
+ 
+-	pr_info("allowlist version: %d\n", version);
++	pr_info("allowlist version: %u\n", version);
+ 
+ 	while (true) {
+ 		struct app_profile profile;
+@@ -542,18 +557,25 @@ void ksu_load_allow_list()
+ 		ret = ksu_kernel_read_compat(fp, &profile, sizeof(profile), &off);
+ 
+ 		if (ret <= 0) {
+-			pr_info("load_allow_list read err: %zd\n", ret);
++			if (ret < 0)
++				pr_err("load_allow_list read err: %zd\n", ret);
+ 			break;
+ 		}
+ 
+-        pr_info("load_allow_uid, name: %s, uid: %d, allow: %d\n", profile.key,
+-                profile.current_uid, profile.allow_su);
+-        ksu_set_app_profile(&profile);
+-    }
++		pr_info("load_allow_uid, name: %s, uid: %d, allow: %d\n", profile.key,
++		        profile.current_uid, profile.allow_su);
++		ksu_set_app_profile(&profile);
++		count++;
++	}
++
++	allowlist_loaded = true;
++	pr_info("load_allow_list done: %d entries loaded (version %u)\n", count, version);
+ 
+ exit:
+ 	ksu_show_allow_list();
+ 	filp_close(fp, 0);
++	if (saved)
++		revert_creds(saved);
+ }
+ 
+ void ksu_prune_allowlist(bool (*is_uid_valid)(uid_t, char *, void *),
+diff --git a/kernel/policy/allowlist.h b/kernel/policy/allowlist.h
+index 1d52ea64..74647d06 100644
+--- a/kernel/policy/allowlist.h
++++ b/kernel/policy/allowlist.h
+@@ -17,6 +17,7 @@ void ksu_allowlist_init(void);
+ void ksu_allowlist_exit(void);
+ 
+ void ksu_load_allow_list(void);
++bool ksu_is_allow_list_loaded(void);
+ 
+ void ksu_show_allow_list(void);
+ 
+diff --git a/kernel/runtime/boot_event.c b/kernel/runtime/boot_event.c
+index fb44d971..4075e75d 100644
+--- a/kernel/runtime/boot_event.c
++++ b/kernel/runtime/boot_event.c
+@@ -2,6 +2,8 @@
+ #include <linux/fs.h>
+ #include <linux/namei.h>
+ #include <linux/printk.h>
++#include <linux/sched.h>
++#include <linux/cred.h>
+ 
+ #include "policy/allowlist.h"
+ #include "klog.h" // IWYU pragma: keep
+@@ -24,7 +26,7 @@ void on_post_fs_data(void)
+ 		return;
+ 	}
+ 	done = true;
+-	pr_info("on_post_fs_data!\n");
++	pr_info("on_post_fs_data! comm=%s pid=%d uid=%u\n", current->comm, current->pid, current_uid().val);
+ 
+ 	ksu_load_allow_list();
+ 	ksu_observer_init();
+@@ -66,6 +68,10 @@ void on_boot_completed(void)
+ {
+     ksu_boot_completed = true;
+     pr_info("on_boot_completed!\n");
++    if (!ksu_is_allow_list_loaded()) {
++        pr_info("on_boot_completed: allowlist not loaded yet, retrying\n");
++        ksu_load_allow_list();
++    }
+     track_throne(true);
+     ksu_avc_spoof_late_init();
+ }
+diff --git a/kernel/runtime/ksud_integration.c b/kernel/runtime/ksud_integration.c
+index 3d93d659..38c1881a 100644
+--- a/kernel/runtime/ksud_integration.c
++++ b/kernel/runtime/ksud_integration.c
+@@ -842,6 +842,7 @@ void stop_init_rc_hook()
+     pr_info("unregister init_rc_hook kprobe: %d!\n", ret);
+ #else
+ 	ksu_init_rc_hook = false;
++	ksu_vfs_read_hook = false;
+ 	pr_info("stop init_rc_hook\n");
+ #endif
+ }
+diff --git a/kernel/selinux/rules.c b/kernel/selinux/rules.c
+index bb1d01c1..06f7210b 100644
+--- a/kernel/selinux/rules.c
++++ b/kernel/selinux/rules.c
+@@ -10,7 +10,11 @@
+ #include <linux/sched/types.h>
+ #endif
+ #include <linux/stop_machine.h>
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
+ #include <uapi/linux/sched/types.h>
++#else
++#include <uapi/linux/sched.h>
++#endif
+ 
+ #include "uapi/selinux.h"
+ #include "klog.h" // IWYU pragma: keep
