@@ -1,9 +1,17 @@
 # Realme C11 2020 (RMX2185) — Stock-Parity Kernel + KernelSU-Next v3.2.0-legacy
 
-Stock-parity Linux `4.9.190+` kernel for **Realme C11 2020 (`RMX2185` / `RM6765`, MediaTek Helio G35 MT6765, arm64, Realme UI 1.0 Android 10)** with **KernelSU-Next `v3.2.0-legacy`** built-in.
+> **Firmware Compatibility:** This custom kernel is built **strictly for stock firmware Realme UI 1.0 (Android 10 / Q)** on **Realme C11 2020 (`RMX2185` / `RM6765`, MediaTek Helio G35 MT6765, arm64)**. Do **not** flash on Realme UI 2.0 / Android 11+ or custom ROMs with incompatible vendor blobs.
+
+Stock-parity Linux `4.9.190+` kernel with **KernelSU-Next `v3.2.0-legacy`** built-in.
+
+## Supported Target
+- **Device**: Realme C11 2020 (`RMX2185` / `RM6765`)
+- **SoC**: MediaTek Helio G35 (`MT6765`, arm64)
+- **Firmware**: **Realme UI 1.0 — Android 10 (Stock)**
+- **Kernel Version**: `4.9.190+ SMP preempt mod_unload modversions aarch64`
 
 ## Highlights
-- **Zero Bloat / 100% Stock Parity**: No OC/UV, no custom governor/scheduler/TCP/ZRAM/LMK tweaks, byte-for-byte identical DTB (`mtk.dtb`), and preserved `vermagic=4.9.190+ SMP preempt mod_unload modversions aarch64`.
+- **Zero Bloat / 100% Stock Parity**: No OC/UV, no custom governor/scheduler/TCP/ZRAM/LMK tweaks, byte-for-byte identical DTB (`mtk.dtb`), and preserved stock `vermagic`.
 - **KernelSU-Next `v3.2.0-legacy` (Manual Hooks)**: `CONFIG_KSU_MANUAL_HOOK=y` (`KPROBES` disabled), **SELinux Enforcing** preserved (`u:r:ksu:s0` / `u:r:su:s0`).
 - **Full Stock OEM Vendor Module Compatibility**:
   - Restores Realme's stock 48-byte `struct mutex` and `struct rw_semaphore` ABI layout (`offsetof(struct module, init) == 352`) so all stock `/vendor/lib/modules/*.ko` (`wmt_drv`, `wmt_chrdev_wifi`, `wlan_drv_gen4m`, `bt_drv`, `gps_drv`, `fmradio_drv`, `fpsgo`) initialize cleanly.
